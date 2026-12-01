@@ -56,6 +56,30 @@ try {
         assert.equal((await trx('positions').where({ id: assignedPut.id }).first()).resolution_type, 'assigned');
         result = await syncBrokerTrades(user.id, options);
         assert.deepEqual([result.matched, result.warnings], [0, []]);
+        // Add-on: a second sell-to-open on a contract already open → imported as its own lot once the broker shows both.
+        const lotOne = { fillId: '9000000000000021', orderId: '9000000000000022', code: 'QZZADD261231P30000', side: 2, qty: 1, price: 4.25, time: '2026-11-20 10:00:00', status: 0 };
+        feed.fills.push(lotOne);
+        feed.holdings = [{ code: lotOne.code, qty: 1, side: 1 }];
+        result = await syncBrokerTrades(user.id, options);
+        assert.equal(result.added, 1);
+        const lotTwo = { ...lotOne, fillId: '9000000000000023', orderId: '9000000000000024', price: 3.65, time: '2026-11-30 10:00:00' };
+        feed.fills.push(lotTwo);
+        feed.holdings[0].qty = 1; // broker not yet showing the new lot → never guessed
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.added, result.warnings.length], [0, 1]);
+        feed.holdings[0].qty = 2;
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.added, result.warnings], [1, []]);
+        assert.deepEqual((await trx('positions').where({ ticker: 'QZZADD', status: 'OPEN' }).orderBy('id')).map(p => Number(p.premium_received)), [425, 365]);
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.added, result.warnings], [0, []]);
+        // Two orders for a brand-new contract in one sync → both imported.
+        const twinA = { fillId: '9000000000000031', orderId: '9000000000000032', code: 'QZZTWN261231P20000', side: 2, qty: 1, price: 1, time: '2026-11-30 11:00:00', status: 0 };
+        feed.fills.push(twinA, { ...twinA, fillId: '9000000000000033', orderId: '9000000000000034', price: 1.1, time: '2026-11-30 11:05:00' });
+        feed.holdings.push({ code: twinA.code, qty: 2, side: 1 });
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.added, result.warnings], [2, []]);
+        feed.holdings = [];
         const failure = await syncBrokerTrades(user.id, { ...options, fetchTrades: async () => { throw new Error('offline'); } });
         assert.equal(failure.error, 'offline');
         feed.accountId = '999';

@@ -43,7 +43,7 @@ export async function syncBrokerTrades(userId, { database = db, fetchTrades = fe
             const { groups, warnings } = groupBrokerFills(feed.fills.filter(f => String(f.time).slice(0, 10) >= beginDate), consumed);
             result.warnings.push(...warnings);
             let positions = await trx('positions').where({ status: 'OPEN' }).forUpdate();
-            for (const group of groups) {
+            for (const [index, group] of groups.entries()) {
                 const candidates = positions.filter(p => p.status === 'OPEN' && matchesBrokerSecurity(p, group.security));
                 let position;
                 let action;
@@ -53,23 +53,31 @@ export async function syncBrokerTrades(userId, { database = db, fetchTrades = fe
                 });
                 const brokerQuantity = brokerHoldings.reduce((sum, h) => sum + Math.abs(Number(h.qty)), 0);
                 if (group.opening) {
+                    const quantityOf = p => Number(p.position_type === 'stock' ? p.shares : p.contracts);
+                    let manual = null;
                     if (candidates.length) {
                         const same = candidates.filter(p => {
-                            const qty = Number(p.position_type === 'stock' ? p.shares : p.contracts);
+                            const qty = quantityOf(p);
                             const value = p.position_type === 'stock' ? Number(p.cost_basis) * qty : Number(p.premium_received) / 100;
                             const date = p.open_date instanceof Date ? p.open_date.toISOString().slice(0, 10) : String(p.open_date).slice(0, 10);
                             return qty === group.qty && Math.abs(value - group.value) < 0.01 && date === group.firstTime.slice(0, 10);
                         });
                         // Claim a manually entered trade once, never reuse it for another order.
-                        if (same.length !== 1 || await trx('broker_synced_fills').where({ position_id: same[0]?.id, action: 'opened' }).first()) {
-                            result.warnings.push(`${group.security.ticker}: opening trade overlaps an existing position; review manually`);
-                            continue;
-                        }
-                        position = same[0]; action = 'opened'; result.matched++;
+                        if (same.length === 1 && !await trx('broker_synced_fills').where({ position_id: same[0].id, action: 'opened' }).first()) manual = same[0];
+                    }
+                    if (manual) {
+                        position = manual; action = 'opened'; result.matched++;
                     } else {
+                        // A new lot is imported only when the broker holds exactly what the platform has open plus
+                        // every opening order still to import for this contract (an add-on to an existing position,
+                        // or several orders at once). A manual entry with a typo fails this and is never duplicated.
+                        const platformQuantity = candidates.reduce((sum, p) => sum + quantityOf(p), 0);
+                        const pendingQuantity = groups.slice(index).filter(g => g.opening && matchesBrokerSecurity(g.security, group.security)).reduce((sum, g) => sum + g.qty, 0);
                         const expectedSide = group.security.position_type === 'stock' ? 0 : 1;
-                        if (brokerQuantity !== group.qty || brokerHoldings.some(h => h.side !== expectedSide)) {
-                            result.warnings.push(`${group.security.ticker}: opening fills do not match current broker holdings; review manually`);
+                        if (brokerQuantity !== platformQuantity + pendingQuantity || brokerHoldings.some(h => h.side !== expectedSide)) {
+                            result.warnings.push(candidates.length
+                                ? `${group.security.ticker}: opening trade overlaps an existing position (platform ${platformQuantity} + new ${pendingQuantity} ≠ broker ${brokerQuantity}); review manually`
+                                : `${group.security.ticker}: opening fills do not match current broker holdings; review manually`);
                             continue;
                         }
                         const stock = group.security.position_type === 'stock';
