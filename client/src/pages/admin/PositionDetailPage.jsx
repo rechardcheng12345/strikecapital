@@ -204,6 +204,8 @@ export function PositionDetailPage() {
                 platform_fee: parseFloat(position.platform_fee) || 0,
                 contracts: position.position_type === 'stock' ? position.shares : position.contracts,
                 expiration_date: position.expiration_date ? position.expiration_date.split('T')[0] : '',
+                open_date: position.open_date ? String(position.open_date).slice(0, 10) : undefined,
+                ...(position.status === 'RESOLVED' && position.close_date ? { close_date: String(position.close_date).slice(0, 10) } : {}),
                 notes: position.notes || '',
                 realized_pnl: position.realized_pnl != null ? parseFloat(position.realized_pnl) : undefined,
             });
@@ -703,6 +705,12 @@ export function PositionDetailPage() {
                 <Input label={position.position_type === 'stock' ? 'Shares' : 'Contracts'} type="number" step="1" min="1" value={editForm.contracts ?? ''} onChange={(e) => setEditForm(f => ({ ...f, contracts: parseInt(e.target.value, 10) || 0 }))} className="rounded-none"/>
                 {position.position_type !== 'stock' && (
                   <Input label="Expiration Date" type="date" value={editForm.expiration_date ?? ''} onChange={(e) => setEditForm(f => ({ ...f, expiration_date: e.target.value }))} className="rounded-none"/>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input label="Open Date" type="date" value={editForm.open_date ?? ''} onChange={(e) => setEditForm(f => ({ ...f, open_date: e.target.value || undefined }))} className="rounded-none"/>
+                {position.status === 'RESOLVED' && (
+                  <Input label="Close Date" type="date" value={editForm.close_date ?? ''} onChange={(e) => setEditForm(f => ({ ...f, close_date: e.target.value || undefined }))} className="rounded-none"/>
                 )}
               </div>
               {position.status === 'RESOLVED' && (

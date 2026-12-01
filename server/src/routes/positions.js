@@ -106,10 +106,11 @@ const createPositionSchema = z.object({
 const updatePositionSchema = z.object({
     ticker: z.string().min(1).optional(),
     strike_price: z.number().positive().optional(),
-    premium_received: z.number().positive().optional(),
+    premium_received: z.number().min(0).optional(), // 0 for share positions
     contracts: z.number().int().min(1).optional(),
     expiration_date: z.string().optional(),
     open_date: z.string().optional(),
+    close_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     implied_volatility: z.number().optional(),
     notes: z.string().optional(),
     status: z.string().optional(),
@@ -307,18 +308,47 @@ router.put('/:id', authenticate, requireAdmin, validate(updatePositionSchema), a
             throw new AppError('Position not found', 404);
         }
         const updates = { ...req.body };
+        if (updates.expiration_date === '') delete updates.expiration_date; // share positions have none
+        if (updates.close_date && existing.status !== 'RESOLVED') {
+            throw new AppError('Only a resolved position has a close date', 400);
+        }
         // Recalculate computed fields if relevant fields changed
-        const strike = updates.strike_price ?? existing.strike_price;
-        const premium = updates.premium_received ?? existing.premium_received;
-        const contracts = updates.contracts ?? existing.contracts;
-        const comm = updates.commission ?? existing.commission ?? 0;
-        const fee = updates.platform_fee ?? existing.platform_fee ?? 0;
-        if (updates.strike_price || updates.premium_received || updates.contracts || updates.commission != null || updates.platform_fee != null) {
-            updates.collateral = calculateCollateral(strike, contracts);
-            updates.break_even = calculateBreakEven(strike, premium, contracts, comm, fee);
+        const comm = Number(updates.commission ?? existing.commission ?? 0);
+        const fee = Number(updates.platform_fee ?? existing.platform_fee ?? 0);
+        const changed = updates.strike_price || updates.premium_received || updates.contracts || updates.commission != null || updates.platform_fee != null;
+        if (existing.position_type === 'stock') {
+            // The edit form sends cost basis as strike_price and shares as contracts.
+            const shares = Number(updates.contracts ?? existing.shares);
+            const cost = Number(updates.strike_price ?? existing.cost_basis);
+            delete updates.contracts;
+            if (changed) {
+                updates.shares = shares;
+                updates.cost_basis = cost;
+                updates.strike_price = cost;
+                updates.collateral = calculateStockCollateral(shares, cost);
+                // Keep any premium credit from the assigned put; only the cost moves.
+                const credit = Number(existing.cost_basis) - Number(existing.break_even ?? existing.cost_basis);
+                updates.break_even = Math.round((cost - (Number.isFinite(credit) ? credit : 0)) * 100) / 100;
+            }
+        } else if (changed) {
+            const strike = Number(updates.strike_price ?? existing.strike_price);
+            const premium = Number(updates.premium_received ?? existing.premium_received);
+            const contracts = Number(updates.contracts ?? existing.contracts);
+            const isCall = existing.option_type === 'call';
+            updates.collateral = isCall ? 0 : calculateCollateral(strike, contracts);
+            updates.break_even = isCall
+                ? calculateCallBreakEven(strike, premium, contracts, comm, fee)
+                : calculateBreakEven(strike, premium, contracts, comm, fee);
             updates.max_profit = calculateMaxProfit(premium, comm, fee);
         }
-        const updated = await updateAndFetch('positions', { id }, updates);
+        const updated = await db.transaction(async (trx) => {
+            await trx('positions').where({ id }).update(updates);
+            // The realized P&L belongs to the day the position closed.
+            if (updates.close_date) {
+                await trx('pnl_records').where({ position_id: id, pnl_type: 'realized' }).update({ record_date: updates.close_date });
+            }
+            return trx('positions').where({ id }).first();
+        });
         await logAudit({
             userId: req.user.id,
             action: 'position_updated',
