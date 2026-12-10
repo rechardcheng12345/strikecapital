@@ -45,6 +45,21 @@ export function groupBrokerFills(fills, consumed = new Set()) {
     return { groups: [...groups.values()].sort((a, b) => a.firstTime.localeCompare(b.firstTime)), warnings };
 }
 
+// An assigned put arrives as two legs at the same moment: the put closed at $0 and 100 shares per
+// contract bought at the strike. Pair them so the shares are never imported as an ordinary buy.
+export function pairAssignments(groups) {
+    const pairs = new Map();
+    const used = new Set();
+    for (const put of groups) {
+        if (put.opening || put.security.position_type !== 'option' || put.security.option_type !== 'put' || put.value !== 0) continue;
+        const stock = groups.find(g => !used.has(g) && g.opening && g.security.position_type === 'stock' && g.security.ticker === put.security.ticker
+            && g.qty === put.qty * 100 && Math.abs(g.value / g.qty - put.security.strike_price) < 0.005
+            && Math.abs(Date.parse(g.firstTime.replace(' ', 'T')) - Date.parse(put.firstTime.replace(' ', 'T'))) <= 120000);
+        if (stock) { pairs.set(put, stock); used.add(stock); }
+    }
+    return pairs;
+}
+
 export function matchesBrokerSecurity(position, security) {
     const ticker = position.ticker.replace(/\s+(PUT|CALL|P|C)$/i, '').toUpperCase();
     if (ticker !== security.ticker || position.position_type !== security.position_type) return false;

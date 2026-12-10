@@ -79,6 +79,23 @@ try {
         feed.holdings.push({ code: twinA.code, qty: 2, side: 1 });
         result = await syncBrokerTrades(user.id, options);
         assert.deepEqual([result.added, result.warnings], [2, []]);
+        // Early assignment: put closed at $0 + 100 shares at the strike → put resolved as assigned, shares linked to it.
+        const asgPut = { fillId: '9000000000000041', orderId: '9000000000000042', code: 'QZZEAS261218P95000', side: 2, qty: 1, price: 40.86, time: '2026-11-09 10:00:00', status: 0 };
+        feed.fills.push(asgPut);
+        feed.holdings = [{ code: asgPut.code, qty: 1, side: 1 }];
+        result = await syncBrokerTrades(user.id, options);
+        assert.equal(result.added, 1);
+        feed.fills.push({ ...asgPut, fillId: '9000000000000043', orderId: '9000000000000044', side: 4, price: 0, time: '2026-12-08 00:36:51.521' },
+            { fillId: '9000000000000045', orderId: '9000000000000046', code: 'QZZEAS', side: 1, qty: 100, price: 95, time: '2026-12-08 00:36:51.749', status: 0 });
+        feed.holdings = [{ code: 'QZZEAS', qty: 100, side: 0 }];
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.closed, result.added, result.warnings], [1, 1, []]);
+        const easPut = await trx('positions').where({ ticker: 'QZZEAS', position_type: 'option' }).first();
+        const easStock = await trx('positions').where({ ticker: 'QZZEAS', position_type: 'stock' }).first();
+        assert.deepEqual([easPut.status, easPut.resolution_type, Number(easPut.realized_pnl), easPut.assigned_to_id], ['RESOLVED', 'assigned', 4086, easStock.id]);
+        assert.deepEqual([easStock.shares, Number(easStock.cost_basis), Number(easStock.break_even), easStock.assigned_from_id], [100, 95, 54.14, easPut.id]);
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.added, result.closed, result.warnings], [0, 0, []]);
         feed.holdings = [];
         const failure = await syncBrokerTrades(user.id, { ...options, fetchTrades: async () => { throw new Error('offline'); } });
         assert.equal(failure.error, 'offline');

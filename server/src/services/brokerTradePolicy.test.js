@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBrokerSecurity, groupBrokerFills, closingValues, matchesBrokerSecurity } from './brokerTradePolicy.js';
+import { parseBrokerSecurity, groupBrokerFills, closingValues, matchesBrokerSecurity, pairAssignments } from './brokerTradePolicy.js';
 
 const fill = (id, qty, price, extra = {}) => ({ fillId: id, orderId: 'order1', code: 'AAPL261016P200000', side: 2, qty, price, time: '2026-10-09 10:00:00', status: 0, ...extra });
 test('parses broker puts, calls and stocks and rejects invalid expiration dates', () => {
@@ -39,4 +39,19 @@ test('a call never matches the put with the same strike and expiry', () => {
     assert.ok(matchesBrokerSecurity({ ...put, ticker: 'SOXL', option_type: 'call' }, parseBrokerSecurity('SOXL261218C80000')));
     // Positions saved before option_type existed are puts
     assert.ok(matchesBrokerSecurity({ ...put, option_type: undefined }, parseBrokerSecurity('SOXL261218P80000')));
+});
+test('an assigned put pairs with the share buy at its strike, never an ordinary buy', () => {
+    // The real Dec 8 SOXL early assignment: put closed at $0, 100 shares bought at $95 a fraction of a second later.
+    const { groups } = groupBrokerFills([
+        fill('p', 1, 0, { code: 'SOXL261218P95000', side: 4, orderId: 'o1', time: '2026-12-08 00:36:51.521' }),
+        fill('s', 100, 95, { code: 'SOXL', side: 1, orderId: 'o2', time: '2026-12-08 00:36:51.749' }),
+        fill('b', 100, 95, { code: 'SOXL', side: 1, orderId: 'o3', time: '2026-12-08 14:00:00' }), // a normal buy later that day
+    ]);
+    const pairs = pairAssignments(groups);
+    assert.equal(pairs.size, 1);
+    const [[put, stock]] = [...pairs];
+    assert.deepEqual([put.fills[0].fillId, stock.fills[0].fillId], ['p', 's']);
+    // A buy at another price, or a put bought back for a real price, is not an assignment.
+    assert.equal(pairAssignments(groupBrokerFills([fill('p', 1, 0, { code: 'SOXL261218P95000', side: 4 }), fill('s', 100, 94, { code: 'SOXL', side: 1, orderId: 'o2' })]).groups).size, 0);
+    assert.equal(pairAssignments(groupBrokerFills([fill('p', 1, 0.5, { code: 'SOXL261218P95000', side: 4 }), fill('s', 100, 95, { code: 'SOXL', side: 1, orderId: 'o2' })]).groups).size, 0);
 });

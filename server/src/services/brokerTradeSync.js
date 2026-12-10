@@ -1,8 +1,8 @@
 import { db } from '../config/database.js';
 import { env } from '../config/env.js';
 import { getTradeExecutions } from './moomooService.js';
-import { groupBrokerFills, matchesBrokerSecurity, closingValues, roundMoney, parseBrokerSecurity } from './brokerTradePolicy.js';
-import { calculateCollateral, calculateBreakEven, calculateMaxProfit, calculateStockCollateral, calculateCallBreakEven, uncoveredShares } from './pnlEngine.js';
+import { groupBrokerFills, matchesBrokerSecurity, closingValues, roundMoney, parseBrokerSecurity, pairAssignments } from './brokerTradePolicy.js';
+import { calculateCollateral, calculateBreakEven, calculateMaxProfit, calculateStockCollateral, calculateCallBreakEven, calculateStockBreakEven, uncoveredShares } from './pnlEngine.js';
 import { notifyAllInvestors } from './notificationEngine.js';
 
 function newYorkDate() {
@@ -43,8 +43,59 @@ export async function syncBrokerTrades(userId, { database = db, fetchTrades = fe
             const { groups, warnings } = groupBrokerFills(feed.fills.filter(f => String(f.time).slice(0, 10) >= beginDate), consumed);
             result.warnings.push(...warnings);
             let positions = await trx('positions').where({ status: 'OPEN' }).forUpdate();
+            const assignments = pairAssignments(groups);
+            const assignmentShares = new Map([...assignments].map(([put, stock]) => [stock, groups.indexOf(put)]));
+            const claim = (fills, positionId, act) => trx('broker_synced_fills').insert(fills.map(f => ({ account_id: feed.accountId, fill_id: String(f.fillId), position_id: positionId, action: act })));
             for (const [index, group] of groups.entries()) {
+                if (assignmentShares.has(group)) continue; // booked with its put below
                 const candidates = positions.filter(p => p.status === 'OPEN' && matchesBrokerSecurity(p, group.security));
+                const shares = assignments.get(group);
+                if (shares) {
+                    const date = group.firstTime.slice(0, 10);
+                    const put = candidates.length === 1 && Number(candidates[0].contracts) === group.qty ? candidates[0] : null;
+                    if (put) {
+                        // Same bookings as resolving the put as "Assigned" by hand: the put keeps its premium as
+                        // realized P&L and the shares open at the strike, break-even lowered by that premium.
+                        const premium = Number(put.premium_received);
+                        const closed = { status: 'RESOLVED', resolution_type: 'assigned', close_premium: null, close_date: date, realized_pnl: roundMoney(premium) };
+                        await trx('positions').where({ id: put.id }).update(closed);
+                        await trx('pnl_records').insert({ position_id: put.id, pnl_amount: closed.realized_pnl, pnl_type: 'realized', record_date: date, description: 'Broker sync: assigned', created_by: userId });
+                        const strike = group.security.strike_price;
+                        const stockFields = {
+                            ticker: group.security.ticker, position_type: 'stock', strike_price: strike, premium_received: 0, contracts: 0,
+                            shares: shares.qty, cost_basis: strike, expiration_date: null, open_date: date, status: 'OPEN',
+                            collateral: calculateStockCollateral(shares.qty, strike), break_even: calculateStockBreakEven(strike, premium, shares.qty), max_profit: 0,
+                            commission: 0, platform_fee: 0, assigned_from_id: put.id, created_by: userId,
+                            notes: `Assigned from put #${put.id} (imported from Moomoo executions).`,
+                        };
+                        const [stockId] = await trx('positions').insert(stockFields);
+                        await trx('positions').where({ id: put.id }).update({ assigned_to_id: stockId });
+                        Object.assign(put, closed, { assigned_to_id: stockId });
+                        const stock = { ...stockFields, id: stockId };
+                        positions.push(stock);
+                        await claim(group.fills, put.id, 'closed');
+                        await claim(shares.fills, stockId, 'opened');
+                        await trx('audit_logs').insert({ user_id: userId, action: 'broker_position_assigned', entity_type: 'position', entity_id: put.id, new_values: JSON.stringify({ account_id: feed.accountId, fill_ids: [...group.fills, ...shares.fills].map(f => f.fillId), stock_position_id: stockId }) });
+                        result.closed++; result.added++;
+                        events.push({ type: 'position_resolved', position: put, message: `Put assigned through broker sync. Realized P&L: $${closed.realized_pnl.toFixed(2)} before fees.` });
+                        events.push({ type: 'position_opened', position: stock, message: `Assignment: ${shares.qty} shares at $${strike.toFixed(2)} from put #${put.id}.` });
+                        continue;
+                    }
+                    if (!candidates.length) {
+                        // Resolved as Assigned by hand already: claim both legs against it and its share position.
+                        const claimed = new Set((await trx('broker_synced_fills').where({ action: 'closed' }).select('position_id')).map(r => r.position_id));
+                        const resolved = (await trx('positions').where({ status: 'RESOLVED', resolution_type: 'assigned', position_type: 'option' }).whereNotNull('assigned_to_id'))
+                            .filter(p => matchesBrokerSecurity(p, group.security) && !claimed.has(p.id));
+                        if (resolved.length === 1 && !await trx('broker_synced_fills').where({ position_id: resolved[0].assigned_to_id, action: 'opened' }).first()) {
+                            await claim(group.fills, resolved[0].id, 'closed');
+                            await claim(shares.fills, resolved[0].assigned_to_id, 'opened');
+                            result.matched++;
+                            continue;
+                        }
+                    }
+                    result.warnings.push(`${group.security.ticker}: put looks assigned; resolve it as Assigned (create stock position)`);
+                    continue;
+                }
                 let position;
                 let action;
                 const brokerHoldings = feed.holdings.filter(h => {
@@ -72,7 +123,7 @@ export async function syncBrokerTrades(userId, { database = db, fetchTrades = fe
                         // every opening order still to import for this contract (an add-on to an existing position,
                         // or several orders at once). A manual entry with a typo fails this and is never duplicated.
                         const platformQuantity = candidates.reduce((sum, p) => sum + quantityOf(p), 0);
-                        const pendingQuantity = groups.slice(index).filter(g => g.opening && matchesBrokerSecurity(g.security, group.security)).reduce((sum, g) => sum + g.qty, 0);
+                        const pendingQuantity = groups.slice(index).filter(g => g.opening && matchesBrokerSecurity(g.security, group.security) && !(assignmentShares.get(g) < index)).reduce((sum, g) => sum + g.qty, 0);
                         const expectedSide = group.security.position_type === 'stock' ? 0 : 1;
                         if (brokerQuantity !== platformQuantity + pendingQuantity || brokerHoldings.some(h => h.side !== expectedSide)) {
                             result.warnings.push(candidates.length
