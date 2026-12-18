@@ -73,6 +73,19 @@ try {
         assert.deepEqual((await trx('positions').where({ ticker: 'QZZADD', status: 'OPEN' }).orderBy('id')).map(p => Number(p.premium_received)), [425, 365]);
         result = await syncBrokerTrades(user.id, options);
         assert.deepEqual([result.added, result.warnings], [0, []]);
+        // One of the two lots bought back, and resolved by hand → the buyback is claimed against it; the other lot stays open.
+        const [addOne, addTwo] = await trx('positions').where({ ticker: 'QZZADD', status: 'OPEN' }).orderBy('id');
+        feed.fills.push({ ...lotOne, fillId: '9000000000000025', orderId: '9000000000000026', side: 4, price: 0.53, time: '2026-12-18 11:54:28.988' });
+        feed.holdings[0].qty = 1;
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.closed, result.matched, result.warnings.length], [0, 0, 1]); // not yet resolved → never guessed
+        await trx('positions').where({ id: addOne.id }).update({ status: 'RESOLVED', resolution_type: 'bought_to_close', close_premium: 0.53, close_date: '2026-12-18', realized_pnl: 372 });
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.closed, result.matched, result.warnings], [0, 1, []]);
+        assert.equal((await trx('positions').where({ id: addTwo.id }).first()).status, 'OPEN');
+        assert.equal((await trx('broker_synced_fills').where({ fill_id: '9000000000000025' }).first()).position_id, addOne.id);
+        result = await syncBrokerTrades(user.id, options);
+        assert.deepEqual([result.matched, result.warnings], [0, []]);
         // Two orders for a brand-new contract in one sync → both imported.
         const twinA = { fillId: '9000000000000031', orderId: '9000000000000032', code: 'QZZTWN261231P20000', side: 2, qty: 1, price: 1, time: '2026-11-30 11:00:00', status: 0 };
         feed.fills.push(twinA, { ...twinA, fillId: '9000000000000033', orderId: '9000000000000034', price: 1.1, time: '2026-11-30 11:05:00' });

@@ -165,11 +165,23 @@ export async function syncBrokerTrades(userId, { database = db, fetchTrades = fe
                         events.push({ type: 'position_opened', position, message: `${group.qty} ${stock ? 'share(s)' : 'contract(s)'} opened at $${price.toFixed(3)} through broker sync.` });
                     }
                 } else {
-                    if (!candidates.length) {
-                        // Already closed by hand (e.g. resolved as Assigned): claim the fills once, change nothing.
+                    // Already closed by hand (e.g. resolved as Assigned, or one of several lots resolved when it was
+                    // bought back): the platform's open quantity already equals what the broker still holds plus any
+                    // later openings to import. Claim the fills once against that lot, change nothing.
+                    const quantityOf = p => Number(p.position_type === 'stock' ? p.shares : p.contracts);
+                    const openQuantity = candidates.reduce((sum, p) => sum + quantityOf(p), 0);
+                    const laterOpenings = groups.slice(index + 1).filter(g => g.opening && matchesBrokerSecurity(g.security, group.security)).reduce((sum, g) => sum + g.qty, 0);
+                    if (!candidates.length || brokerQuantity === openQuantity + laterOpenings) {
+                        const fillDate = group.firstTime.slice(0, 10);
                         const claimed = new Set((await trx('broker_synced_fills').where({ action: 'closed' }).select('position_id')).map(r => r.position_id));
-                        const resolved = (await trx('positions').where({ status: 'RESOLVED', position_type: group.security.position_type }).whereNotNull('close_date'))
+                        let resolved = (await trx('positions').where({ status: 'RESOLVED', position_type: group.security.position_type }).whereNotNull('close_date'))
                             .filter(p => matchesBrokerSecurity(p, group.security) && !claimed.has(p.id));
+                        if (candidates.length) {
+                            // Lots stay open beside it, so only a lot of this exact size, opened before the fill, qualifies.
+                            const dateOf = d => d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10);
+                            resolved = resolved.filter(p => quantityOf(p) === group.qty && dateOf(p.open_date) <= fillDate);
+                            if (resolved.length > 1) resolved = resolved.filter(p => dateOf(p.close_date) === fillDate);
+                        }
                         if (resolved.length === 1) {
                             await trx('broker_synced_fills').insert(group.fills.map(f => ({ account_id: feed.accountId, fill_id: String(f.fillId), position_id: resolved[0].id, action: 'closed' })));
                             result.matched++;
