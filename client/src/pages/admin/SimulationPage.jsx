@@ -123,7 +123,7 @@ function PortfolioCard({ p }) {
                 </div>
                 <div className="flex gap-1 shrink-0">
                     {p.strategy_type === 'rules' && <Badge variant="blue"><span className="inline-flex items-center gap-1"><Bot className="w-3 h-3" />Auto</span></Badge>}
-                    {!p.is_active && <Badge variant="gray">Paused</Badge>}
+                    {!p.is_active && <Badge variant="gray">History</Badge>}
                 </div>
             </div>
             <div className="mt-3 flex items-baseline gap-3">
@@ -150,12 +150,15 @@ export function SimulationPage() {
     // Marks every open position at the live Moomoo mid on load and every 30s while the page is open
     const { data, isLoading, isError, error, refetch, isFetching } = useApiQuery({ queryKey: ['sim', 'portfolios', 'live'], queryFn: () => simApi.listPortfolios(true), refetchInterval: 30000 });
     const portfolios = data?.portfolios || [];
+    // Paused portfolios are history: frozen (no trades, marks or settling), kept for their record
+    const active = useMemo(() => portfolios.filter((p) => p.is_active), [data]);
+    const history = portfolios.filter((p) => !p.is_active);
 
     const { series, spy } = useMemo(() => {
-        const s = portfolios.map((p) => ({ key: `p${p.id}`, name: p.name, points: p.snapshots.map((x) => ({ date: x.snap_date, value: x.total_value })) }));
-        const longest = [...portfolios].sort((a, b) => b.snapshots.length - a.snapshots.length)[0];
+        const s = active.map((p) => ({ key: `p${p.id}`, name: p.name, points: p.snapshots.map((x) => ({ date: x.snap_date, value: x.total_value })) }));
+        const longest = [...active].sort((a, b) => b.snapshots.length - a.snapshots.length)[0];
         return { series: s, spy: longest ? longest.snapshots.map((x) => ({ date: x.snap_date, value: x.spy_price })) : [] };
-    }, [portfolios]);
+    }, [active]);
 
     const refresh = async () => {
         setRefreshing(true);
@@ -177,7 +180,7 @@ export function SimulationPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={refresh} loading={refreshing}><RefreshCw className="w-4 h-4 mr-1.5" />Refresh prices</Button>
-                    <Button variant="outline" size="sm" onClick={() => setTradeOpen(true)} disabled={!portfolios.some((p) => p.is_active)}>Sell put</Button>
+                    <Button variant="outline" size="sm" onClick={() => setTradeOpen(true)} disabled={!active.length}>Sell put</Button>
                     <Button size="sm" onClick={() => setCreateOpen(true)}><Plus className="w-4 h-4 mr-1.5" />New portfolio</Button>
                 </div>
             </div>
@@ -194,7 +197,7 @@ export function SimulationPage() {
                 />
             )}
 
-            {portfolios.length > 0 && (
+            {active.length > 0 && (
                 <>
                     <section className="bg-white border border-ink/10 p-4">
                         <h2 className="text-sm font-semibold text-ink uppercase tracking-wider mb-1">Performance (indexed to 100)</h2>
@@ -202,9 +205,19 @@ export function SimulationPage() {
                         <EquityChart series={series} spy={spy} />
                     </section>
                     <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {portfolios.map((p) => <PortfolioCard key={p.id} p={p} />)}
+                        {active.map((p) => <PortfolioCard key={p.id} p={p} />)}
                     </div>
                 </>
+            )}
+
+            {history.length > 0 && (
+                <details className="border-t border-ink/10 pt-4" open={!active.length}>
+                    <summary className="cursor-pointer text-sm font-semibold text-ink uppercase tracking-wider">History ({history.length})</summary>
+                    <p className="text-xs text-gray-500 mt-1 mb-3">Stopped portfolios: no new trades and values stay as they were. To restart one, open it and turn “Active” back on in Settings.</p>
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {history.map((p) => <PortfolioCard key={p.id} p={p} />)}
+                    </div>
+                </details>
             )}
 
             <PortfolioFormModal isOpen={createOpen} onClose={() => setCreateOpen(false)} />

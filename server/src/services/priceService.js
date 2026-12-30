@@ -105,6 +105,32 @@ async function callProxyForQuotes(positions) {
 
 // ─── Yahoo Finance ──────────────────────────────────────────
 
+/** Yahoo daily bars around a past date, for settling an option at its expiry-day close: { bars, splits } or null. */
+export async function fetchYahooDailyBars(symbol, date) {
+    try {
+        // From 10 days before the date (long weekends) to now, so later splits are included
+        const from = Math.floor(new Date(`${date}T00:00:00Z`).getTime() / 1000) - 10 * 86400;
+        const to = Math.floor(Date.now() / 1000) + 86400;
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&period1=${from}&period2=${to}&events=split`;
+        const resp = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 StrikeCapital/1.0' },
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) return null;
+        const r = (await resp.json())?.chart?.result?.[0];
+        if (!r?.timestamp?.length) return null;
+        const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+        const closes = r.indicators?.quote?.[0]?.close || [];
+        return {
+            bars: r.timestamp.map((ts, i) => ({ date: day(ts), close: closes[i] ?? null })),
+            splits: Object.values(r.events?.splits || {}).map((s) => ({ date: day(s.date), ratio: s.numerator / s.denominator })).filter((s) => s.ratio > 0),
+        };
+    } catch (err) {
+        console.warn(`[PriceService] Yahoo daily bars failed for ${symbol}:`, err.message);
+        return null;
+    }
+}
+
 export async function fetchYahooPrice(symbol) {
     try {
         const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;

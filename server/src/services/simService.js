@@ -3,10 +3,10 @@
 // Never touches the live fund's tables. Math lives in simMath.js.
 import { db } from '../config/database.js';
 import { notifyAdmins } from './ntfyService.js';
-import { fetchOptionQuotes, fetchYahooPrice, fetchStockQuotes } from './priceService.js';
+import { fetchOptionQuotes, fetchYahooPrice, fetchYahooDailyBars, fetchStockQuotes } from './priceService.js';
 import {
     quoteMid, optionFees, stockFees, closedPutPnl, closedStockPnl, portfolioTotals, unrealizedPnl,
-    maxDrawdownPct, annualizedPct, tradeStats, nyClock, isMarketOpen, isExpiryDue, expiryOutcome,
+    maxDrawdownPct, annualizedPct, tradeStats, nyClock, isMarketOpen, isExpiryDue, expiryOutcome, closeOnDate,
     collateralFor, spreadWidth, spreadIntrinsic, spreadStopReason,
 } from './simMath.js';
 
@@ -475,7 +475,19 @@ export async function linkRoll(fromId, toId) {
     await db('sim_positions').where({ id: fromId }).update({ rolled_to_id: toId });
 }
 
-async function settleExpiry(pos, underlying) {
+/**
+ * The price an expired position settles at: its expiry-day close. On the expiry day itself that is the latest
+ * price; settled later (the server was off), the latest price is another day's, so the close is looked up.
+ * Null when it can't be found — the caller retries on the next run.
+ */
+async function expiryPrice(pos, latest) {
+    if (pos.expiration_date >= nyClock().date) return latest ?? null;
+    const daily = await fetchYahooDailyBars(pos.ticker, pos.expiration_date);
+    return daily ? closeOnDate(daily.bars, pos.expiration_date, daily.splits) : null;
+}
+
+/** underlying: the price it settles at; latest: today's price, which assigned shares are marked at. */
+async function settleExpiry(pos, underlying, latest = underlying) {
     if (pos.position_type === 'spread') {
         const value = spreadIntrinsic(pos, underlying);
         await db.transaction(async (t) => {
@@ -500,8 +512,8 @@ async function settleExpiry(pos, underlying) {
         const shares = pos.contracts * 100;
         const [stockId] = await t('sim_positions').insert({
             portfolio_id: p.id, position_type: 'stock', ticker: pos.ticker, shares, entry_price: pos.strike,
-            entry_source: 'assigned', entry_fees: 0, open_date: nyClock().date, current_price: underlying,
-            price_source: 'yahoo', price_updated_at: new Date(), underlying_price: underlying, assigned_from_id: pos.id,
+            entry_source: 'assigned', entry_fees: 0, open_date: nyClock().date, current_price: latest,
+            price_source: 'yahoo', price_updated_at: new Date(), underlying_price: latest, assigned_from_id: pos.id,
         });
         await t('sim_transactions').insert({
             portfolio_id: p.id, position_id: stockId, type: 'assigned', amount: -(pos.strike * shares), fees: 0,
@@ -644,9 +656,10 @@ export async function refreshSimulation({ force = false } = {}) {
         result.unquoted = marks.unquoted;
 
         for (const x of open.filter((pp) => (pp.position_type === 'option' || pp.position_type === 'spread') && isExpiryDue(pp.expiration_date))) {
-            const px = marks.underlying.get(x.ticker);
+            const latest = marks.underlying.get(x.ticker);
+            const px = await expiryPrice(x, latest);
             if (!px) continue; // retried on the next run
-            const outcome = await settleExpiry(x, px);
+            const outcome = await settleExpiry(x, px, latest || px);
             result[outcome] = (result[outcome] || 0) + 1;
         }
 

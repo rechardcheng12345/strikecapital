@@ -191,7 +191,7 @@ function SettingsModal({ isOpen, onClose, portfolio, hasTrades }) {
                 </div>
                 <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" checked={!!form.is_active} onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))} />
-                    Active (paused portfolios take no new trades and stop being marked)
+                    Active (turn off to move it to History: no new trades, values stay as they are)
                 </label>
                 <div className="flex items-center justify-between pt-2">
                     {confirmDelete ? (
@@ -280,7 +280,7 @@ export function SimPortfolioPage() {
                     <div className="flex items-center gap-2">
                         <h1 className="text-2xl font-bold text-ink" style={{ fontFamily: 'Space Grotesk, sans-serif' }}>{p.name}</h1>
                         {p.strategy_type === 'rules' && <Badge variant="blue">Automatic</Badge>}
-                        {!p.is_active && <Badge variant="gray">Paused</Badge>}
+                        {!p.is_active && <Badge variant="gray">History</Badge>}
                     </div>
                     {p.description && <p className="text-sm text-gray-500">{p.description}</p>}
                     <p className="text-xs text-gray-400 mt-0.5">Started with {money(p.starting_cash)} · {t.days_running} day(s) · fees {money(p.fee_per_contract)}/contract · spreads: {EXIT_RULE_LABEL[p.spread_exit_rule] || 'close on touch'}</p>

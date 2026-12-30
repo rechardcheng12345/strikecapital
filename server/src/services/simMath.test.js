@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     quoteMid, optionFees, unrealizedPnl, marketValue, closedPutPnl, closedStockPnl, portfolioTotals,
-    maxDrawdownPct, annualizedPct, tradeStats, isExpiryDue, isMarketOpen, expiryOutcome,
+    maxDrawdownPct, annualizedPct, tradeStats, isExpiryDue, isMarketOpen, expiryOutcome, closeOnDate,
     collateralFor, spreadIntrinsic, spreadStopReason,
 } from './simMath.js';
 
@@ -94,6 +94,21 @@ describe('expiry and market hours (New York time)', () => {
     it('put is assigned when the underlying closes below the strike', () => {
         assert.equal(expiryOutcome(50, 49.99), 'assigned');
         assert.equal(expiryOutcome(50, 50), 'expired');
+    });
+    it('a late settlement uses the expiry-day close, not the latest price', () => {
+        const bars = [{ date: '2026-12-17', close: 45.1 }, { date: '2026-12-18', close: 45.3 }, { date: '2026-12-29', close: 37.2 }];
+        assert.equal(closeOnDate(bars, '2026-12-18'), 45.3);
+        assert.equal(expiryOutcome(40, closeOnDate(bars, '2026-12-18')), 'expired');
+        assert.equal(expiryOutcome(40, 37.2), 'assigned'); // what the latest price would have done
+    });
+    it('expiry close: holiday uses the previous close; unknown closes are null; later splits are undone', () => {
+        const bars = [{ date: '2026-04-02', close: 50 }, { date: '2026-04-06', close: 20 }];
+        assert.equal(closeOnDate(bars, '2026-04-03'), 50);
+        assert.equal(closeOnDate(bars, '2026-04-07'), null);
+        assert.equal(closeOnDate(bars, '2026-04-01'), null);
+        assert.equal(closeOnDate([{ date: '2026-04-02', close: null }, bars[1]], '2026-04-02'), null);
+        assert.equal(closeOnDate([], '2026-04-02'), null);
+        assert.equal(closeOnDate(bars, '2026-04-02', [{ date: '2026-05-01', ratio: 2 }, { date: '2026-03-01', ratio: 3 }]), 100);
     });
 });
 

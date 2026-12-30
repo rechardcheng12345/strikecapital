@@ -78,7 +78,7 @@ export function SimStrategyPanel({ portfolio, snapshots }) {
                                 <button type="button" className="text-xs text-gray-500 hover:underline" onClick={() => setRunAt(null)}>cancel</button>
                             </>
                         )}
-                        {!portfolio.is_active && <span className="text-xs text-red-600">Paused — no daily runs</span>}
+                        {!portfolio.is_active && <span className="text-xs text-red-600">In History — no daily runs</span>}
                     </dd>
                 </div>
             </dl>

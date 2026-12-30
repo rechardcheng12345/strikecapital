@@ -199,6 +199,20 @@ export function isExpiryDue(expirationDate, now = new Date()) {
     return exp < date || (exp === date && minutes >= 16 * 60 + 15);
 }
 
+/**
+ * The closing price an option expiring on `date` settles at, from ascending daily bars [{ date, close }].
+ * A date with no bar but a later one was a market holiday, so the previous close counts. Null when the
+ * close isn't known (missing, or the bars stop before `date`) — never guess with another day's price.
+ * splits = [{ date, ratio }]: Yahoo's closes are split-adjusted, the strike is not, so later splits are undone.
+ */
+export function closeOnDate(bars, date, splits = []) {
+    const i = (bars || []).findLastIndex((b) => b.date <= date);
+    if (i < 0 || !(bars[i].close > 0)) return null;
+    if (bars[i].date !== date && i === bars.length - 1) return null;
+    const factor = (splits || []).reduce((f, s) => (s.date > date ? f * s.ratio : f), 1);
+    return Math.round(bars[i].close * factor * 10000) / 10000;
+}
+
 /** A put finishes in the money (assigned) when the underlying closes below the strike. */
 export function expiryOutcome(strike, underlyingPrice) {
     return Number(underlyingPrice) < Number(strike) ? 'assigned' : 'expired';
